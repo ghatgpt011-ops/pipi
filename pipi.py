@@ -620,13 +620,13 @@ async def resolve_peer_entity(acc_key, client, raw_target):
         return parsed
 
 
-def run_async(coro, timeout=22):
+def run_async(coro, timeout=35):
     if bot_loop and not bot_loop.is_closed():
         try:
             fut = asyncio.run_coroutine_threadsafe(coro, bot_loop)
             return fut.result(timeout=timeout)
         except Exception as e:
-            return {"ok": False, "msg": f"خطای اجرای سرور: {e}"}
+            return {"ok": False, "msg": f"خطای اجرای سرور: {type(e).__name__}: {e}"}
     return {"ok": False, "msg": "حلقه سرور هنوز آماده نیست."}
 
 
@@ -755,12 +755,12 @@ async def connect_single_account(acc_obj, force_new=False):
             try:
                 c = TelegramClient(StringSession(sess), api_id, api_hash)
                 t0 = time.perf_counter()
-                await asyncio.wait_for(c.connect(), timeout=12)
+                await asyncio.wait_for(c.connect(), timeout=15)
                 if sess:
-                    if not await asyncio.wait_for(c.is_user_authorized(), timeout=7):
+                    if not await asyncio.wait_for(c.is_user_authorized(), timeout=10):
                         mark_account_kicked(acc_key, "نشست تلگرام منقضی یا لغو شده است")
                         return False
-                    me = await asyncio.wait_for(c.get_me(), timeout=7)
+                    me = await asyncio.wait_for(c.get_me(), timeout=10)
                     if me:
                         full_name = f"{me.first_name or ''} {me.last_name or ''}".strip() or acc_obj.get("phone") or acc_key
                         acc_obj["name"] = full_name
@@ -788,7 +788,7 @@ async def connect_single_account(acc_obj, force_new=False):
                     return False
                 push_server_log("CONN", f"تلاش {attempt + 1} اتصال {acc_key} ناموفق: {str(e)[:70]}")
                 if attempt == 0:
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(0.4)
                     continue
                 return False
         return False
@@ -849,24 +849,25 @@ async def do_send_code(raw_phone, api_id=DEFAULT_API_ID, api_hash=DEFAULT_API_HA
         prev = clients_by_acc.get(acc_key, {}).get("client")
         if prev is not None:
             try:
-                await asyncio.wait_for(prev.disconnect(), timeout=3)
+                await asyncio.wait_for(prev.disconnect(), timeout=4)
             except Exception:
                 pass
 
         c = TelegramClient(StringSession(), api_id, api_hash)
         clients_by_acc[acc_key] = {"client": c, "ready": False}
-        await asyncio.wait_for(c.connect(), timeout=14)
-        sent = await asyncio.wait_for(c.send_code_request(phone), timeout=14)
+        await asyncio.wait_for(c.connect(), timeout=20)
+        sent = await asyncio.wait_for(c.send_code_request(phone), timeout=20)
 
+        code_type = type(getattr(sent, "type", None)).__name__
         pending_auth_by_acc[acc_key] = {
             "phone": phone,
             "phone_code_hash": sent.phone_code_hash,
             "api_id": api_id,
             "api_hash": api_hash,
         }
-        msg = f"کد تلگرام برای {phone} ارسال شد؛ کد ۵ رقمی را وارد کنید."
+        msg = f"کد تلگرام ({code_type}) به {phone} ارسال شد؛ کد ۵ رقمی را وارد کنید."
         state["auth_msg"] = msg
-        push_server_log("AUTH", f"کد ورود تلگرام برای {phone} ارسال شد")
+        push_server_log("AUTH", f"کد ورود ({code_type}) برای {phone} ارسال شد")
         return {"ok": True, "msg": msg, "phone": phone}
     except FloodWaitError as fw:
         msg = f"تلگرام محدودیت زمانی {fw.seconds} ثانیه‌ای گذاشته است."
@@ -903,20 +904,20 @@ async def do_verify_code(code, password=""):
             return {"ok": False, "msg": msg}
 
         if not c.is_connected():
-            await asyncio.wait_for(c.connect(), timeout=12)
+            await asyncio.wait_for(c.connect(), timeout=15)
 
         try:
             if code:
                 await asyncio.wait_for(
                     c.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash),
-                    timeout=14,
+                    timeout=15,
                 )
             elif password:
-                await asyncio.wait_for(c.sign_in(password=password), timeout=14)
+                await asyncio.wait_for(c.sign_in(password=password), timeout=15)
         except SessionPasswordNeededError:
             state["need_2fa"] = True
             if password:
-                await asyncio.wait_for(c.sign_in(password=password), timeout=14)
+                await asyncio.wait_for(c.sign_in(password=password), timeout=15)
             else:
                 msg = "این اکانت رمز دومرحله‌ای (2FA) دارد؛ رمز را وارد کنید."
                 state["auth_msg"] = msg
@@ -930,7 +931,7 @@ async def do_verify_code(code, password=""):
         name = phone
         avatar_url = ""
         try:
-            me = await asyncio.wait_for(c.get_me(), timeout=7)
+            me = await asyncio.wait_for(c.get_me(), timeout=8)
             if me:
                 full_n = f"{me.first_name or ''} {me.last_name or ''}".strip()
                 if full_n:
@@ -1370,9 +1371,10 @@ def api_send_phone():
         state["auth_msg"] = msg
         return jsonify({"ok": False, "msg": msg, "auth_msg": msg})
     api_id, api_hash = get_creds_from_request()
-    res = run_async(do_send_code(phone, api_id=api_id, api_hash=api_hash), timeout=22)
+    res = run_async(do_send_code(phone, api_id=api_id, api_hash=api_hash), timeout=35)
     if not isinstance(res, dict):
         res = {"ok": False, "msg": "پاسخ نامعتبر از سرور"}
+    if res.get("msg"):
         state["auth_msg"] = res["msg"]
     return jsonify({
         **res,
@@ -1390,9 +1392,10 @@ def api_verify_code():
         msg = "کد یا رمز عبور را وارد کنید."
         state["auth_msg"] = msg
         return jsonify({"ok": False, "msg": msg, "auth_msg": msg})
-    res = run_async(do_verify_code(code, password=password), timeout=22)
+    res = run_async(do_verify_code(code, password=password), timeout=35)
     if not isinstance(res, dict):
         res = {"ok": False, "msg": "پاسخ نامعتبر از سرور"}
+    if res.get("msg"):
         state["auth_msg"] = res["msg"]
     return jsonify({
         **res,

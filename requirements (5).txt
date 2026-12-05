@@ -1,0 +1,4 @@
+flask
+telethon
+psutil
+gunicorn

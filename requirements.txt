@@ -1,4 +1,3 @@
 flask
 telethon
-psutil
 gunicorn
